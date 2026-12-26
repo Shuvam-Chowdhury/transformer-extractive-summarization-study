@@ -17,10 +17,11 @@ import torch
 from nltk.tokenize import sent_tokenize
 from nltk.translate.meteor_score import single_meteor_score
 from rouge_score import rouge_scorer
-from bert_score import score as bert_score
+from bert_score import BERTScorer
 
 TOP_K = 3          # number of sentences in each predicted summary
 MAX_LENGTH = 128   # tokens per sentence, same as training
+BERTSCORE_CHUNK = 1000   # pairs scored at a time, so BERTScore never holds all 20k embeddings in RAM
 
 
 def predict_summary(model, tokenizer, article, device, top_k=TOP_K):
@@ -108,7 +109,20 @@ def evaluate_model(model, dataset, tokenizer, device, text_key, summary_key, out
         print("\nNo articles could be scored.", flush=True)
         return None
 
-    precision, recall, f1 = bert_score(predictions, references, lang="en", verbose=False)
+    # BERTScore, 1,000 pairs at a time (roberta-large is loaded once and reused for every chunk)
+    scorer = BERTScorer(lang="en")       # same defaults as before: roberta-large, no idf, no rescaling
+    precision_parts = []
+    recall_parts = []
+    f1_parts = []
+    for start in range(0, n, BERTSCORE_CHUNK):
+        end = start + BERTSCORE_CHUNK
+        p, r, f = scorer.score(predictions[start:end], references[start:end], verbose=False)
+        precision_parts.append(p)
+        recall_parts.append(r)
+        f1_parts.append(f)
+    precision = torch.cat(precision_parts)   # one score per pair, all 10,000 again
+    recall = torch.cat(recall_parts)
+    f1 = torch.cat(f1_parts)
 
     metrics = {
         "articles_scored": n,
