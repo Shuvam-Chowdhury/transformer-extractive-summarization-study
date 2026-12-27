@@ -39,6 +39,9 @@ print = functools.partial(print, flush=True)
 MODEL_NAME = "gpt2"                         # Hugging Face model to download
 OUTPUT_DIR = "/kaggle/working/gpt2_cnn"     # Kaggle keeps this folder when you save a version
 QUICK_RUN = "--quick" in sys.argv                # run "python <script>.py --quick" for a fast smoke test
+EVAL_ONLY = "--eval-only" in sys.argv            # "python GPT2_CNN.py --eval-only <model.pt>" tests a saved model, no training
+if EVAL_ONLY:
+    EVAL_MODEL_PATH = sys.argv[sys.argv.index("--eval-only") + 1]   # the .pt file named after the switch
 NUM_ARTICLES = 200 if QUICK_RUN else 100000      # training articles to preprocess
 NUM_EPOCHS = 1 if QUICK_RUN else 3               # training epochs
 NUM_VAL = 50 if QUICK_RUN else 2000              # validation articles scored after each epoch
@@ -54,7 +57,6 @@ torch.manual_seed(SEED)           # classifier-layer starting weights and DataLo
 torch.cuda.manual_seed_all(SEED)  # the same on every GPU
 
 cache_dir = None                                                     # None = Hugging Face's default download folder
-sample_ckpt_path = os.path.join(OUTPUT_DIR, "gpt2_cnn_preprocess_progress.pt")  # partial progress while preprocessing
 save_path_100k = os.path.join(OUTPUT_DIR, "gpt2_cnn_preprocessed.pt")  # all labelled sentences
 save_dir = OUTPUT_DIR                                                # checkpoints are saved here
 TEXT_KEY = "article"      # dataset column with the article text
@@ -110,13 +112,26 @@ train_articles = raw_dataset["train"]
 val_data = raw_dataset["validation"].select(range(2000))
 test_data = raw_dataset["test"].select(range(10000))
 
+# === Eval-only mode: test an already trained model, then stop (no preprocessing, no training) ===
+if EVAL_ONLY:
+    print(f"Eval-only mode: loading {EVAL_MODEL_PATH}")
+    model = GPT2ExtractiveSummarizer().to(device)
+    state_dict = torch.load(EVAL_MODEL_PATH, map_location=device)
+    if any(k.startswith("module.") for k in state_dict.keys()):
+        print(" Stripping 'module.' prefixes from DataParallel model...")
+        state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
+    model.load_state_dict(state_dict)
+    evaluate_model(model, test_data, tokenizer, device, TEXT_KEY, SUMMARY_KEY, output_dir=OUTPUT_DIR, max_samples=NUM_TEST)
+    print("\n All done evaluating GPT-2 on CNNDAILY!")
+    sys.exit(0)
+
 # Preprocessing (skipped if the preprocessed file is already saved)
 if os.path.exists(save_path_100k):
     print(f"Found preprocessed samples at {save_path_100k}")
     samples = torch.load(save_path_100k, map_location="cpu")
 else:
     samples = []
-    print(" Preprocessing 100k training samples with checkpointing...")
+    print(" Preprocessing 100k training samples...")
     for i in range(min(NUM_ARTICLES, len(train_articles))):
         article = train_articles[i]['article']
         summary = train_articles[i]['highlights']
@@ -132,10 +147,10 @@ else:
                 "label": labels[j]
             })
         if (i + 1) % 10000 == 0:
-            print(f" Processed {i+1} articles — saving progress")
-            torch.save(samples, sample_ckpt_path)
+            print(f" Processed {i+1} articles - {len(samples)} sentences so far")
 
     torch.save(samples, save_path_100k)
+    print(f"Saved {len(samples)} samples to {save_path_100k}")
 
 # Training setup: shuffle and keep 100k sentences (same for every model)
 random.shuffle(samples)
