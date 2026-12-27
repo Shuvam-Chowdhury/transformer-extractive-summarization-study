@@ -38,6 +38,9 @@ print = functools.partial(print, flush=True)
 MODEL_NAME = "facebook/bart-base"           # Hugging Face model to download
 OUTPUT_DIR = "/kaggle/working/bart_cnn"     # Kaggle keeps this folder when you save a version
 QUICK_RUN = "--quick" in sys.argv                # run "python <script>.py --quick" for a fast smoke test
+EVAL_ONLY = "--eval-only" in sys.argv            # "python BART_CNN.py --eval-only <model.pt>" tests a saved model, no training
+if EVAL_ONLY:
+    EVAL_MODEL_PATH = sys.argv[sys.argv.index("--eval-only") + 1]   # the .pt file named after the switch
 NUM_ARTICLES = 200 if QUICK_RUN else 100000      # training articles to preprocess
 NUM_EPOCHS = 1 if QUICK_RUN else 3               # training epochs
 NUM_VAL = 50 if QUICK_RUN else 2000              # validation articles scored after each epoch
@@ -103,6 +106,20 @@ class SummarizationDataset(torch.utils.data.Dataset):
             "attention_mask": sample["attention_mask"],
             "label": torch.tensor(sample["label"], dtype=torch.float)
         }
+
+# === Eval-only mode: test an already trained model, then stop (no preprocessing, no training) ===
+if EVAL_ONLY:
+    print(f"Eval-only mode: loading {EVAL_MODEL_PATH}")
+    test_dataset = load_dataset("abisee/cnn_dailymail", "3.0.0", split="test[:10000]")
+    model = BartForExtractiveSummarization(pretrained_model_path=pretrained_model_path).to(device)
+    state_dict = torch.load(EVAL_MODEL_PATH, map_location=device)
+    if any(k.startswith("module.") for k in state_dict.keys()):
+        print(" Stripping 'module.' prefixes from DataParallel model...")
+        state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
+    model.load_state_dict(state_dict)
+    evaluate_model(model, test_dataset, tokenizer, device, TEXT_KEY, SUMMARY_KEY, output_dir=OUTPUT_DIR, max_samples=NUM_TEST)
+    print("\n All done evaluating BART on CNN/DailyMail!")
+    sys.exit(0)
 
 # Preprocessing
 
