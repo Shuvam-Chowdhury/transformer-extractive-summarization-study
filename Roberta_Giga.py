@@ -38,6 +38,9 @@ print = functools.partial(print, flush=True)
 MODEL_NAME = "roberta-base"                 # Hugging Face model to download
 OUTPUT_DIR = "/kaggle/working/roberta_giga" # Kaggle keeps this folder when you save a version
 QUICK_RUN = "--quick" in sys.argv                # run "python <script>.py --quick" for a fast smoke test
+EVAL_ONLY = "--eval-only" in sys.argv            # "python Roberta_Giga.py --eval-only <model.pt>" tests a saved model, no training
+if EVAL_ONLY:
+    EVAL_MODEL_PATH = sys.argv[sys.argv.index("--eval-only") + 1]   # the .pt file named after the switch
 NUM_ARTICLES = 200 if QUICK_RUN else 100000      # training articles to preprocess
 NUM_EPOCHS = 1 if QUICK_RUN else 3               # training epochs
 NUM_VAL = 50 if QUICK_RUN else 2000              # validation articles scored after each epoch
@@ -106,8 +109,24 @@ class SummarizationDataset(torch.utils.data.Dataset):
 
 # === Preprocess GIGAWORD to create 100k samples ===
 
+# === Eval-only mode: test an already trained model, then stop (no preprocessing, no training) ===
+if EVAL_ONLY:
+    print(f"Eval-only mode: loading {EVAL_MODEL_PATH}")
+    full_val_split = load_dataset("SalmanFaroz/gigaword", split="validation")
+    test_dataset = full_val_split.select(range(2000, 12000))  # same 10,000 test articles as the full run
+    model = RobertaForExtractiveSummarization(pretrained_model_path=pretrained_model_path).to(device)
+    state_dict = torch.load(EVAL_MODEL_PATH, map_location=device)
+    if any(k.startswith("module.") for k in state_dict.keys()):
+        print(" Stripping 'module.' prefixes from DataParallel model...")
+        state_dict = {k.replace("module.", ""): v for k, v in state_dict.items()}
+    model.load_state_dict(state_dict)
+    evaluate_model(model, test_dataset, tokenizer, device, TEXT_KEY, SUMMARY_KEY, output_dir=OUTPUT_DIR, max_samples=NUM_TEST)
+    print("\n All done evaluating on GIGAWORD!")
+    sys.exit(0)
+
 if os.path.exists(save_path_100k):
     print(f"Found preprocessed samples at {save_path_100k}")
+    samples = torch.load(save_path_100k, map_location="cpu")   # load the saved sentences once
 else:
     print("Preprocessing not found. Starting preprocessing...")
 
@@ -147,9 +166,10 @@ else:
     os.makedirs(os.path.dirname(save_path_100k), exist_ok=True)
     torch.save(processed_samples, save_path_100k)
     print(f" Saved {len(processed_samples)} samples to {save_path_100k}")
+    samples = processed_samples   # reuse the list already in memory instead of loading a second copy
+    del processed_samples
 
 # === Training Step ===
-samples = torch.load(save_path_100k, map_location="cpu")
 random.shuffle(samples)
 samples = samples[:100000]
 
